@@ -1,10 +1,13 @@
 //! UxPlay(通信・復号)と mpv(デコード・出力)を別プロセスで監督する。
+mod control;
+
 use std::env;
 use std::fs;
 use std::io;
+use std::net::TcpListener;
 use std::path::PathBuf;
 use std::process::{Child, Command};
-use std::thread::sleep;
+use std::thread::{self, sleep};
 use std::time::{Duration, Instant};
 
 // GStreamerの映像レンダラーは使わず、mpv(FFmpeg)でRTPを受ける。
@@ -15,7 +18,7 @@ const AUDIO_SDP: &str = "v=0\no=- 0 0 IN IP4 127.0.0.1\ns=audio\nc=IN IP4 127.0.
 
 fn mpv(name: &str, sdp: &str, opts: &[String]) -> io::Result<Command> {
     let dir = env::var_os("XDG_RUNTIME_DIR").map_or_else(env::temp_dir, PathBuf::from);
-    let path = dir.join(format!("airrs-{}-{name}.sdp", std::process::id()));
+    let path = dir.join(format!("uxcast-{}-{name}.sdp", std::process::id()));
     fs::write(&path, sdp)?;
     let mut c = Command::new("mpv");
     c.args([
@@ -28,7 +31,7 @@ fn mpv(name: &str, sdp: &str, opts: &[String]) -> io::Result<Command> {
     ]);
     // 後から指定した値が優先される
     c.args(opts)
-        .args(var("AIRRS_MPV_ARGS", "").split_whitespace())
+        .args(var("UXCAST_MPV_ARGS", "").split_whitespace())
         .arg(path);
     Ok(c)
 }
@@ -84,6 +87,12 @@ fn var(key: &str, default: &str) -> String {
 }
 
 fn main() -> io::Result<()> {
+    // HLS操作API。トークン未設定ならこのPC内からのみ受け付ける
+    let token = env::var("UXCAST_TOKEN").ok().filter(|t| !t.is_empty());
+    let host = if token.is_some() { "0.0.0.0" } else { "127.0.0.1" };
+    let listener = TcpListener::bind((host, 7100))?;
+    let dir = env::var_os("XDG_RUNTIME_DIR").map_or_else(env::temp_dir, PathBuf::from);
+    let sock = dir.join(format!("uxcast-{}.sock", std::process::id()));
     let mut vopts = vec!["--hwdec=auto-safe".to_string(), "--force-window=immediate".into()];
     // 画面サーバーが無い(コンソール起動)ならKMSへ直接出力
     if env::var_os("DISPLAY").is_none() && env::var_os("WAYLAND_DISPLAY").is_none() {
@@ -91,12 +100,22 @@ fn main() -> io::Result<()> {
     }
     let video = mpv("video", VIDEO_SDP, &vopts)?;
     let audio = mpv("audio", AUDIO_SDP, &["--no-video".to_string()])?;
-    let mut uxplay = Command::new(var("AIRRS_UXPLAY", "uxplay"));
+    let mut uxplay = Command::new(var("UXCAST_UXPLAY", "uxplay"));
     uxplay
-        .args(["-n", "airrs"])
+        .args(["-n", "UxCast"])
         .args(["-vrtp", "config-interval=1 ! udpsink host=127.0.0.1 port=5000"])
         .args(["-artp", "pt=96 ! udpsink host=127.0.0.1 port=5002"])
         .args(env::args().skip(1));
+
+    let mut hls = Command::new("mpv");
+    hls.args(["--no-config", "--no-terminal", "--idle=yes", "--ytdl=no", "--hwdec=auto-safe"])
+        .arg(format!("--input-ipc-server={}", sock.display()))
+        .args(var("UXCAST_MPV_ARGS", "").split_whitespace());
+    if env::var_os("DISPLAY").is_none() && env::var_os("WAYLAND_DISPLAY").is_none() {
+        hls.arg("--vo=drm");
+    }
+    let mut hls = Service::new("hls", hls);
+    thread::spawn(move || control::serve(listener, &sock, token));
 
     // 受信側を先に起動する
     let mut video = Service::new("video", video);
@@ -108,6 +127,7 @@ fn main() -> io::Result<()> {
             uxplay.stop();
         }
         audio.tick()?;
+        hls.tick()?;
         uxplay.tick()?;
         sleep(Duration::from_millis(200));
     }
