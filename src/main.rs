@@ -7,6 +7,7 @@ mod mirror;
 mod pairing;
 mod rtsp;
 mod sender;
+mod session;
 mod video;
 
 use std::{env, io, net::TcpListener};

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # 独立実装(srptools)をクライアントにしてHAPペアリングと暗号化を確認する
 # 要: pip install srptools cryptography / 事前に airplay-rs probe を起動
-import socket, struct, hashlib, binascii
+import plistlib, http.server, threading, time, socket, struct, hashlib, binascii
 from srptools import SRPContext, SRPClientSession, constants
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
@@ -62,4 +62,36 @@ def read(n):
     return out
 head, body = response(read)
 assert head.startswith(b"RTSP/1.0 200") and body.startswith(b"bplist00")
+
+# 暗号化通信の上で SETUP と /play
+hits = []
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        hits.append(self.path); self.send_response(404); self.end_headers()
+    def log_message(self, *a): pass
+web = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+threading.Thread(target=web.serve_forever, daemon=True).start()
+sent = 1
+def call(line, body=b""):
+    global sent
+    plain = request(line, body)
+    for i in range(0, len(plain), 1024):
+        chunk = plain[i:i+1024]; size = struct.pack("<H", len(chunk))
+        s.sendall(size + tx.encrypt(nonce(sent), chunk, size)); sent += 1
+    return response(read)
+head, body = call("SETUP rtsp://x/1", plistlib.dumps({"timingProtocol": "NTP"}, fmt=plistlib.FMT_BINARY))
+assert plistlib.loads(body)["eventPort"] > 0
+url = f"http://127.0.0.1:{web.server_port}/t.m3u8"
+head, _ = call("POST /play", plistlib.dumps({"Content-Location": url}, fmt=plistlib.FMT_BINARY))
+assert b" 200 " in head, head
+for _ in range(50):
+    if hits: break
+    time.sleep(0.1)
+assert "/t.m3u8" in hits, "player did not fetch the URL"
+assert b" 200 " in call("POST /stop")[0]
+
+# 未ペアリングの接続は拒否される
+p = socket.create_connection(("127.0.0.1", 7000), 10)
+p.sendall(request("POST /play", b"Content-Location: " + url.encode()))
+assert b" 470 " in response(p.makefile("rb").read)[0]
 print("interop OK")

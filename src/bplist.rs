@@ -73,3 +73,79 @@ pub fn encode(root: &Value) -> Vec<u8> {
     }
     out
 }
+
+fn be(b: &[u8]) -> usize {
+    b.iter().fold(0usize, |n, &x| n.saturating_mul(256).saturating_add(x.into()))
+}
+
+/// (種別, 長さ, 本体の開始位置)
+fn header(d: &[u8], at: usize) -> Option<(u8, usize, usize)> {
+    let m = *d.get(at)?;
+    let (kind, low) = (m >> 4, usize::from(m & 15));
+    if low != 15 {
+        return Some((kind, low, at + 1));
+    }
+    let size = 1usize << (d.get(at + 1)? & 3);
+    let start = at + 2;
+    Some((kind, be(d.get(start..start + size)?), start + size))
+}
+
+/// 最上位の辞書からキーを探し、値の位置を返す。再帰しないので深い入力でも安全
+fn lookup(d: &[u8], key: &str) -> Option<usize> {
+    let t = d.get(d.len().checked_sub(32)?..)?;
+    let (osize, rsize) = (usize::from(t[6]), usize::from(t[7]));
+    if !d.starts_with(b"bplist00") || !(1..=8).contains(&osize) || !(1..=2).contains(&rsize) {
+        return None;
+    }
+    let (count, root, table) = (be(&t[8..16]), be(&t[16..24]), be(&t[24..32]));
+    let offset = |i: usize| -> Option<usize> {
+        if i >= count {
+            return None;
+        }
+        let at = table.checked_add(i.checked_mul(osize)?)?;
+        Some(be(d.get(at..at.checked_add(osize)?)?)).filter(|&o| o < d.len())
+    };
+    let (kind, len, body) = header(d, offset(root)?)?;
+    if kind != 0xd || len > 256 {
+        return None;
+    }
+    let object = |i: usize| offset(be(d.get(body + i * rsize..body + (i + 1) * rsize)?));
+    (0..len).find_map(|i| {
+        let (kind, n, start) = header(d, object(i)?)?;
+        let found = kind == 5 && d.get(start..start.checked_add(n)?)? == key.as_bytes();
+        found.then(|| object(len + i)).flatten()
+    })
+}
+
+pub fn has_key(d: &[u8], key: &str) -> bool {
+    lookup(d, key).is_some()
+}
+
+pub fn get_str<'a>(d: &'a [u8], key: &str) -> Option<&'a str> {
+    let (kind, n, start) = header(d, lookup(d, key)?)?;
+    if kind != 5 {
+        return None;
+    }
+    std::str::from_utf8(d.get(start..start.checked_add(n)?)?).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_strings_and_survives_garbage() {
+        let d = encode(&Value::Dict(vec![
+            ("n", Value::Int(1)),
+            ("Content-Location", Value::Str("http://example.com/a.m3u8")),
+        ]));
+        assert_eq!(get_str(&d, "Content-Location"), Some("http://example.com/a.m3u8"));
+        assert_eq!(get_str(&d, "n"), None);
+        for i in 0..d.len() {
+            let _ = get_str(&d[..i], "n");
+            let mut broken = d.clone();
+            broken[i] = 0xff;
+            let _ = get_str(&broken, "Content-Location");
+        }
+    }
+}

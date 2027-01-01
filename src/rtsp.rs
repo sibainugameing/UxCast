@@ -1,7 +1,8 @@
-//! AirPlayの制御接続。/infoとペアリングまで対応し、その先は記録して501を返す
+//! AirPlayの制御接続。/info、ペアリング、URL再生に対応
 use crate::bplist::{encode, Value};
 use crate::hap::{Channel, Setup};
 use crate::pairing::{random, Verify};
+use crate::session::Session;
 use ed25519_dalek::SigningKey;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -99,6 +100,8 @@ fn handle(s: TcpStream, id: &SigningKey) -> io::Result<()> {
     s.set_read_timeout(Some(Duration::from_secs(10)))?;
     s.set_write_timeout(Some(Duration::from_secs(10)))?;
     let mut setup = Setup::default();
+    let mut session = Session::default();
+    let mut encrypted = false;
     let mut r = BufReader::new(Channel::new(s));
     loop {
         let (mut head, mut cseq, mut len) = (String::new(), 0u32, 0u64);
@@ -170,11 +173,18 @@ fn handle(s: TcpStream, id: &SigningKey) -> io::Result<()> {
                 println!("FairPlay is not supported; session cannot continue");
                 ("501 Not Implemented", "application/octet-stream", Vec::new())
             }
-            _ => ("501 Not Implemented", "application/octet-stream", Vec::new()),
+            // ペアリング済みの接続だけが操作できる
+            (Some(method), Some(path)) if encrypted || verify.done => {
+                let r = session.handle(method, path, &request)?;
+                (r.status, "application/x-apple-binary-plist", r.body)
+            }
+            _ => ("470 Connection Authorization Required", "application/octet-stream", Vec::new()),
         };
         // 1回で送り、細切れの送信を避ける
+        // 要求と同じプロトコル名で返す (/playはHTTP/1.1で届く場合がある)
+        let proto = if head.ends_with("HTTP/1.1") { "HTTP/1.1" } else { "RTSP/1.0" };
         let mut response = format!(
-            "RTSP/1.0 {status}\r\nCSeq: {cseq}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\n\r\n",
+            "{proto} {status}\r\nCSeq: {cseq}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\n\r\n",
             body.len()
         )
         .into_bytes();
@@ -183,6 +193,9 @@ fn handle(s: TcpStream, id: &SigningKey) -> io::Result<()> {
         // この応答までは平文。以後は暗号化する
         if let Some(key) = session_key {
             r.get_mut().enable(&key)?;
+            encrypted = true;
+            // 再生中は要求が途切れるので、無通信の許容を延ばす
+            r.get_ref().inner().set_read_timeout(Some(Duration::from_secs(3600)))?;
             println!("encrypted control channel enabled");
         }
     }

@@ -168,6 +168,10 @@ impl<S: Read + Write> Channel<S> {
         Self { inner, keys: None, plain: Vec::new() }
     }
 
+    pub fn inner(&self) -> &S {
+        &self.inner
+    }
+
     pub fn enable(&mut self, key: &[u8]) -> io::Result<()> {
         self.keys = Some((
             Direction::new(key, "Control-Write-Encryption-Key")?, // 相手の送信

@@ -40,10 +40,19 @@ fn check_manifest(m: &str) -> io::Result<()> {
 }
 
 /// 再生中の1本。Dropで停止する
-struct Playback {
+pub struct Playback {
     child: Child,
     /// POSTされたマニフェスト。GET /manifest.m3u8 で再生側へ返す
     manifest: Option<String>,
+}
+
+impl Playback {
+    pub fn url(url: &str) -> io::Result<Self> {
+        if !is_web_url(url) {
+            return Err(invalid("http(s) URL required"));
+        }
+        Ok(Self { child: player(url)?, manifest: None })
+    }
 }
 
 impl Drop for Playback {
