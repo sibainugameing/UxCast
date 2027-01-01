@@ -1,23 +1,29 @@
 # UxCast
-- ミラーリング: UxPlay(通信・復号) → RTP → mpv
-- HLS: HTTP/RTSPの操作API(:7100) → mpv
-DRM(FairPlay Streaming)の動画は非対応。
+    iPhone → UxPlay(通信・復号) → RTP → UxCast(Rust) → FFplay(全画面)
+    URL(.m3u8) → UxCastの操作API(:7200) → FFplay
 
-必要: Rust、UxPlay 1.73以降、mpv、avahi-daemon
+必要(Linux): Rust、ffmpeg(ffplay, ffprobe)、UxPlay 1.73以降、avahi-daemon、util-linux
 
-    UXCAST_TOKEN=長い合言葉 cargo run --release
+    cargo test
+    UXCAST_TOKEN=長い合言葉 cargo run --release     # 引数はuxplayへ渡る
 
-## HLSの操作
-    H='X-Token: 長い合言葉'; U=http://受信機のIP:7100
+待機中はウィンドウなし。映像が届くと全画面、切断の約2秒後に閉じる。
+
+## HLS操作
+    H='X-Token: 長い合言葉'; U=http://受信機のIP:7200
     curl -H "$H" --data-binary 'Content-Location: https://example.com/a.m3u8' $U/play
-    curl -H "$H" -X POST "$U/rate?value=0"       # 一時停止(1で再開)
-    curl -H "$H" -X POST "$U/scrub?position=60"  # 60秒へ
-    curl -H "$H" $U/scrub                        # 再生位置
+    curl -H "$H" -X POST "$U/rate?value=0"        # 一時停止(1で再開)
+    curl -H "$H" -X POST "$U/scrub?position=60"
+    curl -H "$H" $U/scrub
     curl -H "$H" -X POST $U/stop
 
-通信は暗号化されないので、信頼できるLANでのみ使う。
+## 環境変数
+UXCAST_UXPLAY / UXCAST_FFPLAY: 実行ファイル。UXCAST_FFPLAY_ARGS: FFplayへの追加引数
 
-## iPhoneのAirPlayボタン
-このAPIはAirPlayとして検出されない(ペアリング未実装)。
-YouTubeのAirPlay動画は `cargo run --release -- -hls` でUxPlayに任せる。
-この場合の描画はUxPlayのGStreamer。
+## 制限
+- H.264のみ。ハードウェアデコードは標準では未使用
+- 映像と音声の厳密な同期なし
+- HLSの再生位置は経過時間からの推定。シークは再読込
+- iPhoneのAirPlayボタンは操作APIに届かない(`-- -hls` ならUxPlay側で再生)
+- DRM(FairPlay Streaming)非対応
+- 通信は暗号化なし。信頼できるLANで使う
