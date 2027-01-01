@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use std::env;
 use std::fs;
 use std::io;
-use std::net::{TcpListener, UdpSocket};
+use std::net::TcpListener;
 use std::process::{Child, Command};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -61,16 +61,10 @@ fn main() -> io::Result<()> {
     let listener = TcpListener::bind((host, 7200))?;
     thread::spawn(move || control::serve(listener, token));
 
-    let video = UdpSocket::bind("127.0.0.1:5000")?;
-    let audio = UdpSocket::bind("127.0.0.1:5002")?;
-    for (socket, is_video) in [(video, true), (audio, false)] {
+    // UxPlayより先に待ち受けを起動する
+    for is_video in [true, false] {
         let s = shared.clone();
-        thread::spawn(move || {
-            if let Err(e) = media::receive(socket, is_video, &s) {
-                eprintln!("receiver: {e}");
-                std::process::exit(1);
-            }
-        });
+        thread::spawn(move || media::supervise(is_video, &s));
     }
 
     let mut uxplay = command(&var("UXCAST_UXPLAY", "uxplay"));

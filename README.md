@@ -1,5 +1,5 @@
 # UxCast
-    iPhone → UxPlay(通信・復号) → RTP → UxCast(Rust) → FFplay(全画面)
+    iPhone → UxPlay(通信・復号) → RTP → FFplay(全画面、受信と解析はFFmpeg) ※UxCastが起動と終了を管理
     URL(.m3u8) → UxCastの操作API(:7200) → FFplay
 
 必要(Linux): Rust、ffmpeg(ffplay, ffprobe)、UxPlay 1.73以降、avahi-daemon、util-linux
@@ -7,7 +7,7 @@
     cargo test
     UXCAST_TOKEN=長い合言葉 cargo run --release     # 引数はuxplayへ渡る
 
-待機中はウィンドウなし。映像が届くと全画面、切断の約2秒後に閉じる。
+FFplayは常に待ち受ける。待機中はウィンドウなし。映像が届くと全画面、切断の約2秒後に閉じる。
 
 ## HLS操作
     H='X-Token: 長い合言葉'; U=http://受信機のIP:7200
@@ -21,6 +21,7 @@
 UXCAST_UXPLAY / UXCAST_FFPLAY: 実行ファイル。UXCAST_FFPLAY_ARGS: FFplayへの追加引数
 
 ## 制限
+- 表示はsetpts=0でタイムスタンプを使わず即時出力
 - H.264のみ。ハードウェアデコードは標準では未使用
 - 映像と音声の厳密な同期なし
 - HLSの再生位置は経過時間からの推定。シークは再読込
