@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # 独立実装(srptools)をクライアントにしてHAPペアリングと暗号化を確認する
 # 要: pip install srptools cryptography / 事前に airplay-rs probe を起動
-import plistlib, http.server, threading, time, socket, struct, hashlib, binascii
+import os, plistlib, http.server, threading, time, socket, struct, hashlib, binascii
 from srptools import SRPContext, SRPClientSession, constants
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
@@ -89,6 +89,36 @@ for _ in range(50):
     time.sleep(0.1)
 assert "/t.m3u8" in hits, "player did not fetch the URL"
 assert b" 200 " in call("POST /stop")[0]
+
+# 音声: SETUP → 暗号化ALACをUDP送信 → 出力PCMを一致確認
+shk = os.urandom(32)
+head, body = call("SETUP rtsp://x/1", plistlib.dumps({"streams": [
+    {"type": 96, "ct": 2, "spf": 352, "shk": shk}]}, fmt=plistlib.FMT_BINARY))
+assert b" 200 " in head, head
+port = plistlib.loads(body)["streams"][0]["dataPort"]
+
+def alac_verbatim(samples):
+    bits = "001" + "0"*4 + "0"*12 + "0" + "00" + "1"
+    bits += "".join(format(v & 0xffff, "016b") for v in samples) + "111"
+    bits += "0" * (-len(bits) % 8)
+    return int(bits, 2).to_bytes(len(bits)//8, "big")
+
+udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+aead, expected = ChaCha20Poly1305(shk), b""
+for seq in range(40):
+    pcm = [(seq*100 + i) % 3000 for i in range(704)]
+    expected += struct.pack("<704h", *pcm)
+    hdr = struct.pack(">BBHII", 0x80, 0x60, seq, seq*352, 1)
+    n8 = struct.pack("<Q", seq)
+    udp.sendto(hdr + aead.encrypt(bytes(4)+n8, alac_verbatim(pcm), hdr[4:]) + n8, ("127.0.0.1", port))
+    time.sleep(0.008)
+time.sleep(0.5)
+assert b" 200 " in call("TEARDOWN rtsp://x/1")[0]
+out = os.environ.get("PCM_OUT")
+if out:
+    got = open(out, "rb").read()
+    assert got == expected, (len(got), len(expected))
+    print("audio PCM match")
 
 # 未ペアリングの接続は拒否される
 p = socket.create_connection(("127.0.0.1", 7000), 10)

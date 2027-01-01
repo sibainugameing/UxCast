@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+mod audio;
 mod bplist;
 mod bridge;
 mod hap;
@@ -19,6 +20,7 @@ const USAGE: &str = "usage:
   airplay-rs send <file.h264> <addr> [fps]  mirrorへのテスト送信
   airplay-rs hls <url>                  HLSを再生
   airplay-rs hls-server                 POST /play でURL/マニフェストを受け取る
+  airplay-rs audio                      AirPlay 2音声受信 (実験的)
   airplay-rs probe                      :7000 のRTSP要求を記録
 env: AIRPLAY_DECODER, AIRPLAY_SINK, AIRPLAY_LISTEN (既定 127.0.0.1:7100)";
 
@@ -55,7 +57,8 @@ fn run(args: &[String]) -> io::Result<()> {
         }
         ["hls", url] => hls::play(url),
         ["hls-server"] => hls::serve(),
-        ["probe"] => rtsp::probe(),
+        ["probe"] => rtsp::probe(0x5A7F_FEE6),
+        ["audio"] => rtsp::probe(rtsp::AUDIO_FEATURES),
         _ => {
             eprintln!("{USAGE}");
             Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid arguments"))

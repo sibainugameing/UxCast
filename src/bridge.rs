@@ -12,7 +12,7 @@ pub fn run(name: &str) -> io::Result<()> {
         let start = Instant::now();
         eprintln!("starting uxplay: decoder={decoder}, sink={sink}");
         let status = Command::new("uxplay")
-            .args(["-n", name, "-nh", "-nohold", "-vsync", "no", "-p"])
+            .args(["-n", name, "-nh", "-nohold", "-vsync", "no"])
             .args(["-vd", &decoder, "-vs", &sink])
             .status()
             .map_err(|e| io::Error::new(e.kind(), format!("cannot start uxplay: {e}")))?;

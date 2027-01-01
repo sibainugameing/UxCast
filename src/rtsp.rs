@@ -7,7 +7,7 @@ use ed25519_dalek::SigningKey;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::process::Command;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::thread;
 use std::time::Duration;
 
@@ -15,40 +15,48 @@ const ID: &str = "02:00:00:00:00:01";
 const FEATURES: u64 = 0x5A7FFEE6;
 const MAX_CLIENTS: usize = 8;
 
-/// AIRPLAY_FEATURES=0x... で広告する機能ビットを変更できる
+static ADVERTISED: OnceLock<u64> = OnceLock::new();
+
 fn features() -> u64 {
-    std::env::var("AIRPLAY_FEATURES")
-        .ok()
-        .and_then(|v| u64::from_str_radix(v.trim_start_matches("0x"), 16).ok())
-        .unwrap_or(FEATURES)
+    *ADVERTISED.get().unwrap_or(&FEATURES)
 }
 
 fn info(pk: &[u8; 32]) -> Vec<u8> {
     use Value::{Array, Data, Dict, Int, Str};
     let display = Dict(vec![
-        ("uuid", Str("e0ff8a27-6738-3d56-8a16-cc53aacee925")),
-        ("width", Int(1920)),
-        ("height", Int(1080)),
-        ("widthPixels", Int(1920)),
-        ("heightPixels", Int(1080)),
-        ("maxFPS", Int(60)),
-        ("features", Int(14)),
+        ("uuid".into(), Str("e0ff8a27-6738-3d56-8a16-cc53aacee925".into())),
+        ("width".into(), Int(1920)),
+        ("height".into(), Int(1080)),
+        ("widthPixels".into(), Int(1920)),
+        ("heightPixels".into(), Int(1080)),
+        ("maxFPS".into(), Int(60)),
+        ("features".into(), Int(14)),
     ]);
     encode(&Dict(vec![
-        ("deviceID", Str(ID)),
-        ("macAddress", Str(ID)),
-        ("name", Str("airplay-rs")),
-        ("model", Str("AppleTV3,2")),
-        ("sourceVersion", Str("220.68")),
-        ("features", Int(features())),
-        ("statusFlags", Int(4)),
-        ("vv", Int(2)),
-        ("pk", Data(pk.to_vec())),
-        ("displays", Array(vec![display])),
+        ("deviceID".into(), Str(ID.into())),
+        ("macAddress".into(), Str(ID.into())),
+        ("name".into(), Str("airplay-rs".into())),
+        ("model".into(), Str("AppleTV3,2".into())),
+        ("sourceVersion".into(), Str("220.68".into())),
+        ("features".into(), Int(features())),
+        ("statusFlags".into(), Int(4)),
+        ("vv".into(), Int(2)),
+        ("pk".into(), Data(pk.to_vec())),
+        ("displays".into(), Array(vec![display])),
     ]))
 }
 
-pub fn probe() -> io::Result<()> {
+/// shairport-sync相当の音声専用ビット (参照実装の公開値。当方では実機未確認)
+pub const AUDIO_FEATURES: u64 = 0x0001_C340_405D_4A00;
+
+pub fn probe(default_features: u64) -> io::Result<()> {
+    // 起動時に一度だけ決め、以後の/infoと広告で同じ値を使う
+    let _ = ADVERTISED.set(
+        std::env::var("AIRPLAY_FEATURES")
+            .ok()
+            .and_then(|v| u64::from_str_radix(v.trim_start_matches("0x"), 16).ok())
+            .unwrap_or(default_features),
+    );
     let listener = TcpListener::bind("0.0.0.0:7000")?;
     // 起動ごとに新しい識別鍵
     let id = Arc::new(SigningKey::from_bytes(&random()?));
@@ -175,7 +183,7 @@ fn handle(s: TcpStream, id: &SigningKey) -> io::Result<()> {
             }
             // ペアリング済みの接続だけが操作できる
             (Some(method), Some(path)) if encrypted || verify.done => {
-                let r = session.handle(method, path, &request)?;
+                let r = session.handle(method, path, &request, encrypted)?;
                 (r.status, "application/x-apple-binary-plist", r.body)
             }
             _ => ("470 Connection Authorization Required", "application/octet-stream", Vec::new()),

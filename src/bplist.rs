@@ -1,11 +1,14 @@
 //! /info応答に必要な範囲だけのバイナリplist出力 (文字列はASCII、256要素未満)
 
+use std::borrow::Cow;
+
 pub enum Value {
     Int(u64),
-    Str(&'static str),
+    Str(Cow<'static, str>),
+    Other,
     Data(Vec<u8>),
     Array(Vec<Value>),
-    Dict(Vec<(&'static str, Value)>),
+    Dict(Vec<(Cow<'static, str>, Value)>),
 }
 
 fn marker(out: &mut Vec<u8>, kind: u8, len: usize) {
@@ -30,6 +33,7 @@ fn add(v: &Value, objs: &mut Vec<Vec<u8>>) -> u8 {
             marker(&mut o, 0x50, s.len());
             o.extend_from_slice(s.as_bytes());
         }
+        Value::Other => o.push(0), // null
         Value::Data(d) => {
             marker(&mut o, 0x40, d.len());
             o.extend_from_slice(d);
@@ -43,7 +47,7 @@ fn add(v: &Value, objs: &mut Vec<Vec<u8>>) -> u8 {
         Value::Dict(d) => {
             marker(&mut o, 0xd0, d.len());
             for (k, _) in d {
-                o.push(add(&Value::Str(k), objs));
+                o.push(add(&Value::Str(k.clone()), objs));
             }
             for (_, x) in d {
                 o.push(add(x, objs));
@@ -90,43 +94,77 @@ fn header(d: &[u8], at: usize) -> Option<(u8, usize, usize)> {
     Some((kind, be(d.get(start..start + size)?), start + size))
 }
 
-/// 最上位の辞書からキーを探し、値の位置を返す。再帰しないので深い入力でも安全
-fn lookup(d: &[u8], key: &str) -> Option<usize> {
+/// 深さと総要素数を制限して復号する。未対応の型はOther
+pub fn decode(d: &[u8]) -> Option<Value> {
     let t = d.get(d.len().checked_sub(32)?..)?;
     let (osize, rsize) = (usize::from(t[6]), usize::from(t[7]));
     if !d.starts_with(b"bplist00") || !(1..=8).contains(&osize) || !(1..=2).contains(&rsize) {
         return None;
     }
     let (count, root, table) = (be(&t[8..16]), be(&t[16..24]), be(&t[24..32]));
-    let offset = |i: usize| -> Option<usize> {
-        if i >= count {
+    let r = Reader { d, osize, rsize, count, table };
+    r.object(root, 0, &mut 512)
+}
+
+struct Reader<'a> {
+    d: &'a [u8],
+    osize: usize,
+    rsize: usize,
+    count: usize,
+    table: usize,
+}
+
+impl Reader<'_> {
+    fn object(&self, i: usize, depth: u8, budget: &mut u16) -> Option<Value> {
+        if i >= self.count || depth > 6 {
             return None;
         }
-        let at = table.checked_add(i.checked_mul(osize)?)?;
-        Some(be(d.get(at..at.checked_add(osize)?)?)).filter(|&o| o < d.len())
-    };
-    let (kind, len, body) = header(d, offset(root)?)?;
-    if kind != 0xd || len > 256 {
-        return None;
+        *budget = budget.checked_sub(1)?;
+        let at = self.table.checked_add(i.checked_mul(self.osize)?)?;
+        let at = be(self.d.get(at..at.checked_add(self.osize)?)?);
+        let (kind, n, start) = header(self.d, at)?;
+        let bytes = |len: usize| self.d.get(start..start.checked_add(len)?);
+        let child = |k: usize, budget: &mut u16| {
+            let from = start.checked_add(k.checked_mul(self.rsize)?)?;
+            let id = be(self.d.get(from..from.checked_add(self.rsize)?)?);
+            self.object(id, depth + 1, budget)
+        };
+        Some(match kind {
+            1 => Value::Int(be(bytes(1usize << (n & 3))?) as u64),
+            4 => Value::Data(bytes(n)?.to_vec()),
+            5 => Value::Str(String::from_utf8(bytes(n)?.to_vec()).ok()?.into()),
+            0xa if n <= 64 => {
+                Value::Array((0..n).map(|k| child(k, budget)).collect::<Option<_>>()?)
+            }
+            0xd if n <= 128 => {
+                let mut out = Vec::new();
+                for k in 0..n {
+                    let Value::Str(key) = child(k, budget)? else {
+                        return None;
+                    };
+                    out.push((key, child(n + k, budget)?));
+                }
+                Value::Dict(out)
+            }
+            _ => Value::Other,
+        })
     }
-    let object = |i: usize| offset(be(d.get(body + i * rsize..body + (i + 1) * rsize)?));
-    (0..len).find_map(|i| {
-        let (kind, n, start) = header(d, object(i)?)?;
-        let found = kind == 5 && d.get(start..start.checked_add(n)?)? == key.as_bytes();
-        found.then(|| object(len + i)).flatten()
-    })
 }
 
-pub fn has_key(d: &[u8], key: &str) -> bool {
-    lookup(d, key).is_some()
+impl Value {
+    pub fn get(&self, key: &str) -> Option<&Value> {
+        match self {
+            Value::Dict(d) => d.iter().find(|(k, _)| k == key).map(|(_, v)| v),
+            _ => None,
+        }
+    }
 }
 
-pub fn get_str<'a>(d: &'a [u8], key: &str) -> Option<&'a str> {
-    let (kind, n, start) = header(d, lookup(d, key)?)?;
-    if kind != 5 {
-        return None;
+pub fn get_str(d: &[u8], key: &str) -> Option<String> {
+    match decode(d)?.get(key)? {
+        Value::Str(s) => Some(s.to_string()),
+        _ => None,
     }
-    std::str::from_utf8(d.get(start..start.checked_add(n)?)?).ok()
 }
 
 #[cfg(test)]
@@ -136,10 +174,10 @@ mod tests {
     #[test]
     fn reads_strings_and_survives_garbage() {
         let d = encode(&Value::Dict(vec![
-            ("n", Value::Int(1)),
-            ("Content-Location", Value::Str("http://example.com/a.m3u8")),
+            ("n".into(), Value::Int(1)),
+            ("Content-Location".into(), Value::Str("http://example.com/a.m3u8".into())),
         ]));
-        assert_eq!(get_str(&d, "Content-Location"), Some("http://example.com/a.m3u8"));
+        assert_eq!(get_str(&d, "Content-Location"), Some("http://example.com/a.m3u8".to_string()));
         assert_eq!(get_str(&d, "n"), None);
         for i in 0..d.len() {
             let _ = get_str(&d[..i], "n");

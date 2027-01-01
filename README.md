@@ -2,11 +2,7 @@
 
 **独自実装では実機(iPhone/Mac)のミラーリングはまだできません。** 実機には `uxplay` サブコマンドを使ってください。
 
-## すぐにミラーリング (Debian/Ubuntu)
-    ./start.sh MyPC
-iPhone/MacをPCと同じWi-Fiにつなぎ、「画面ミラーリング」で MyPC を選びます。
-
-## 準備 (手動の場合)
+## 準備 (Debian/Ubuntu)
     sudo apt install cargo uxplay avahi-daemon avahi-utils gstreamer1.0-tools \
       gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav
 
@@ -16,7 +12,7 @@ iPhone/MacをPCと同じWi-Fiにつなぎ、「画面ミラーリング」で My
     ./target/release/airplay-rs mirror            # 端末1
     ./target/release/airplay-rs send a.h264 127.0.0.1:7100 30   # 端末2
     cargo test && ./e2e.sh
-    ./interop_hap.py   # probe起動中に実行
+    PCM_OUT=/tmp/a.pcm ./interop_hap.py  # AIRPLAY_AUDIOSINK="filesink location=/tmp/a.pcm" で probe 起動中に
 
 環境変数: `AIRPLAY_DECODER`, `AIRPLAY_SINK`, `AIRPLAY_LISTEN`
 表示に失敗する場合は `AIRPLAY_DECODER=decodebin` を試してください。
@@ -44,7 +40,9 @@ iPhone/MacをPCと同じWi-Fiにつなぎ、「画面ミラーリング」で My
 | ペアリング (PINなし旧方式) | 実装 (実機は未確認) |
 | AirPlay 2一時ペアリング (PIN 3939)、制御通信の暗号化 | 実装 (実機は未確認) |
 | URL再生 (SETUP, /play, /stop) | 実装 (実機は未確認) |
-| 映像・音声ストリーム | 未実装 |
+| AirPlay 2リアルタイムALAC音声 (`audio`) | 実験的。テストクライアントで確認、実機は未確認 |
+| AACバッファ音声、PTP同期、音量操作 | 未実装 |
+| 映像ストリーム、fp-setup | 未実装 |
 | FairPlay、実機映像の復号 | 未実装 (対象外) |
 | 音声、映像同期 | 独自実装は未対応 |
 
