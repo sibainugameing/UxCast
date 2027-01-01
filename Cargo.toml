@@ -1,19 +1,10 @@
 [package]
-name = "airplay-rs"
+name = "airrs"
 version = "0.1.0"
 edition = "2021"
 
+[dependencies]
+
 [profile.release]
 lto = true
-strip = true
-
-[dependencies]
-aes = "0.8"
-ctr = "0.9"
-ed25519-dalek = "2"
-sha2 = "0.10"
-x25519-dalek = { version = "2", features = ["static_secrets"] }
-chacha20poly1305 = "0.10"
-hkdf = "0.12"
-num-bigint = "0.4"
-alac = "0.5"
+panic = "abort"
