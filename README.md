@@ -2,7 +2,11 @@
 
 **独自実装では実機(iPhone/Mac)のミラーリングはまだできません。** 実機には `uxplay` サブコマンドを使ってください。
 
-## 準備 (Debian/Ubuntu)
+## すぐにミラーリング (Debian/Ubuntu)
+    ./start.sh MyPC
+iPhone/MacをPCと同じWi-Fiにつなぎ、「画面ミラーリング」で MyPC を選びます。
+
+## 準備 (手動の場合)
     sudo apt install cargo uxplay avahi-daemon avahi-utils gstreamer1.0-tools \
       gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav
 
