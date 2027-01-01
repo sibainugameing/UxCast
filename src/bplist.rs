@@ -3,6 +3,7 @@
 pub enum Value {
     Int(u64),
     Str(&'static str),
+    Data(Vec<u8>),
     Array(Vec<Value>),
     Dict(Vec<(&'static str, Value)>),
 }
@@ -28,6 +29,10 @@ fn add(v: &Value, objs: &mut Vec<Vec<u8>>) -> u8 {
         Value::Str(s) => {
             marker(&mut o, 0x50, s.len());
             o.extend_from_slice(s.as_bytes());
+        }
+        Value::Data(d) => {
+            marker(&mut o, 0x40, d.len());
+            o.extend_from_slice(d);
         }
         Value::Array(a) => {
             marker(&mut o, 0xa0, a.len());

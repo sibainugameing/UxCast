@@ -1,0 +1,65 @@
+#!/usr/bin/env python3
+# 独立実装(srptools)をクライアントにしてHAPペアリングと暗号化を確認する
+# 要: pip install srptools cryptography / 事前に airplay-rs probe を起動
+import socket, struct, hashlib, binascii
+from srptools import SRPContext, SRPClientSession, constants
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
+
+def tlv(items):
+    return b"".join(bytes([t, len(v[i:i+255])]) + v[i:i+255] for t, v in items for i in range(0, len(v), 255))
+
+def untlv(d):
+    out = {}
+    while d:
+        t, n = d[0], d[1]
+        out[t] = out.get(t, b"") + d[2:2+n]
+        d = d[2+n:]
+    return out
+
+def response(read):
+    head = b""
+    while not head.endswith(b"\r\n\r\n"):
+        head += read(1)
+    n = int(head.split(b"Content-Length: ")[1].split(b"\r\n")[0])
+    return head, read(n)
+
+def request(line, body=b""):
+    return f"{line} RTSP/1.0\r\nCSeq: 1\r\nContent-Length: {len(body)}\r\n\r\n".encode() + body
+
+s = socket.create_connection(("127.0.0.1", 7000), 10)
+f = s.makefile("rb")
+s.sendall(request("POST /pair-setup", tlv([(0, b"\0"), (6, b"\1"), (19, b"\x10")])))
+m2 = untlv(response(f.read)[1])
+ctx = SRPContext("Pair-Setup", "3939", prime=constants.PRIME_3072,
+                 generator=constants.PRIME_3072_GEN, hash_func=hashlib.sha512)
+c = SRPClientSession(ctx)
+c.process(binascii.hexlify(m2[3]).decode(), binascii.hexlify(m2[2]).decode())
+s.sendall(request("POST /pair-setup", tlv([(6, b"\3"), (3, binascii.unhexlify(c.public)),
+                                           (4, binascii.unhexlify(c.key_proof))])))
+m4 = untlv(response(f.read)[1])
+assert m4[6] == b"\4" and c.verify_proof(m4[4]), "server proof"
+
+key = binascii.unhexlify(c.key)
+def derive(info):
+    return ChaCha20Poly1305(HKDF(hashes.SHA512(), 32, b"Control-Salt", info).derive(key))
+tx, rx = derive(b"Control-Write-Encryption-Key"), derive(b"Control-Read-Encryption-Key")
+nonce = lambda i: bytes(4) + struct.pack("<Q", i)
+
+plain = request("GET /info")
+size = struct.pack("<H", len(plain))
+s.sendall(size + tx.encrypt(nonce(0), plain, size))
+buf, i = b"", 0
+def read(n):
+    global buf, i
+    while len(buf) < n:
+        size = f.read(2)
+        data = f.read(struct.unpack("<H", size)[0] + 16)
+        buf += rx.decrypt(nonce(i), data, size)
+        i += 1
+    out, buf = buf[:n], buf[n:]
+    return out
+head, body = response(read)
+assert head.startswith(b"RTSP/1.0 200") and body.startswith(b"bplist00")
+print("interop OK")

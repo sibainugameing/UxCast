@@ -12,6 +12,7 @@
     ./target/release/airplay-rs mirror            # 端末1
     ./target/release/airplay-rs send a.h264 127.0.0.1:7100 30   # 端末2
     cargo test && ./e2e.sh
+    ./interop_hap.py   # probe起動中に実行
 
 環境変数: `AIRPLAY_DECODER`, `AIRPLAY_SINK`, `AIRPLAY_LISTEN`
 表示に失敗する場合は `AIRPLAY_DECODER=decodebin` を試してください。
@@ -36,7 +37,9 @@
 | HWデコーダ自動選択 | 実装 (実HWは未確認) |
 | UxPlayの監視起動 | 実装 (実機は未確認) |
 | /info | 実装 (実機は未確認) |
-| ペアリング、SETUP | 未実装 |
+| ペアリング (PINなし旧方式) | 実装 (実機は未確認) |
+| AirPlay 2一時ペアリング (PIN 3939)、制御通信の暗号化 | 実装 (実機は未確認) |
+| SETUP以降 | 未実装 |
 | FairPlay、実機映像の復号 | 未実装 (対象外) |
 | 音声、映像同期 | 独自実装は未対応 |
 

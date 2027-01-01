@@ -1,5 +1,8 @@
-//! 調査用: 端末の要求を記録し、/infoにだけ応答する
+//! AirPlayの制御接続。/infoとペアリングまで対応し、その先は記録して501を返す
 use crate::bplist::{encode, Value};
+use crate::hap::{Channel, Setup};
+use crate::pairing::{random, Verify};
+use ed25519_dalek::SigningKey;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::process::Command;
@@ -11,8 +14,16 @@ const ID: &str = "02:00:00:00:00:01";
 const FEATURES: u64 = 0x5A7FFEE6;
 const MAX_CLIENTS: usize = 8;
 
-fn info() -> Vec<u8> {
-    use Value::{Array, Dict, Int, Str};
+/// AIRPLAY_FEATURES=0x... で広告する機能ビットを変更できる
+fn features() -> u64 {
+    std::env::var("AIRPLAY_FEATURES")
+        .ok()
+        .and_then(|v| u64::from_str_radix(v.trim_start_matches("0x"), 16).ok())
+        .unwrap_or(FEATURES)
+}
+
+fn info(pk: &[u8; 32]) -> Vec<u8> {
+    use Value::{Array, Data, Dict, Int, Str};
     let display = Dict(vec![
         ("uuid", Str("e0ff8a27-6738-3d56-8a16-cc53aacee925")),
         ("width", Int(1920)),
@@ -28,20 +39,25 @@ fn info() -> Vec<u8> {
         ("name", Str("airplay-rs")),
         ("model", Str("AppleTV3,2")),
         ("sourceVersion", Str("220.68")),
-        ("features", Int(FEATURES)),
+        ("features", Int(features())),
         ("statusFlags", Int(4)),
         ("vv", Int(2)),
+        ("pk", Data(pk.to_vec())),
         ("displays", Array(vec![display])),
     ]))
 }
 
 pub fn probe() -> io::Result<()> {
     let listener = TcpListener::bind("0.0.0.0:7000")?;
+    // 起動ごとに新しい識別鍵
+    let id = Arc::new(SigningKey::from_bytes(&random()?));
+    let pk: String = id.verifying_key().as_bytes().iter().map(|b| format!("{b:02x}")).collect();
     let mdns = Command::new("avahi-publish-service")
         .args(["airplay-rs", "_airplay._tcp", "7000"])
         .arg(format!("deviceid={ID}"))
-        .arg(format!("features=0x{FEATURES:X}"))
+        .arg(format!("features=0x{:X},0x{:X}", features() & 0xffff_ffff, features() >> 32))
         .args(["model=AppleTV3,2", "srcvers=220.68"])
+        .arg(format!("pk={pk}"))
         .spawn();
     match mdns {
         Ok(mut child) => {
@@ -67,9 +83,10 @@ pub fn probe() -> io::Result<()> {
             continue; // 接続は破棄される
         }
         let guard = Arc::clone(&clients);
+        let id = Arc::clone(&id);
         thread::spawn(move || {
             let _guard = guard;
-            if let Err(e) = handle(stream) {
+            if let Err(e) = handle(stream, &id) {
                 eprintln!("rtsp: {e}");
             }
         });
@@ -77,10 +94,12 @@ pub fn probe() -> io::Result<()> {
     Ok(())
 }
 
-fn handle(mut s: TcpStream) -> io::Result<()> {
+fn handle(s: TcpStream, id: &SigningKey) -> io::Result<()> {
+    let mut verify = Verify::default();
     s.set_read_timeout(Some(Duration::from_secs(10)))?;
     s.set_write_timeout(Some(Duration::from_secs(10)))?;
-    let mut r = BufReader::new(s.try_clone()?);
+    let mut setup = Setup::default();
+    let mut r = BufReader::new(Channel::new(s));
     loop {
         let (mut head, mut cseq, mut len) = (String::new(), 0u32, 0u64);
         for lines in 0.. {
@@ -108,18 +127,63 @@ fn handle(mut s: TcpStream) -> io::Result<()> {
         if len > 65536 {
             return Err(io::Error::other("body too large"));
         }
-        io::copy(&mut (&mut r).take(len), &mut io::sink())?;
+        let mut request = vec![0; len as usize];
+        r.read_exact(&mut request)?;
         println!("{} ({len} bytes)", head.escape_debug());
-        let (status, body) = if head.starts_with("GET /info ") {
-            ("200 OK", info())
-        } else {
-            ("501 Not Implemented", Vec::new())
+        let mut words = head.split_whitespace();
+        let mut session_key = None;
+        let (status, kind, body) = match (words.next(), words.next()) {
+            (Some("GET"), Some("/info")) => (
+                "200 OK",
+                "application/x-apple-binary-plist",
+                info(id.verifying_key().as_bytes()),
+            ),
+            (Some("POST"), Some("/pair-setup")) if request.len() == 32 => (
+                "200 OK",
+                "application/octet-stream",
+                id.verifying_key().as_bytes().to_vec(),
+            ),
+            (Some("POST"), Some("/pair-setup")) => match setup.step(&request) {
+                Ok((b, key)) => {
+                    session_key = key;
+                    ("200 OK", "application/octet-stream", b)
+                }
+                Err(e) => {
+                    eprintln!("pairing: {e}");
+                    // TLV: state=4, error=認証失敗
+                    ("200 OK", "application/octet-stream", vec![6, 1, 4, 7, 1, 2])
+                }
+            },
+            (Some("POST"), Some("/pair-verify")) => match verify.step(id, &request) {
+                Ok(b) => {
+                    if verify.done {
+                        println!("pairing complete");
+                    }
+                    ("200 OK", "application/octet-stream", b)
+                }
+                Err(e) => {
+                    eprintln!("pairing: {e}");
+                    ("470 Connection Authorization Required", "application/octet-stream", Vec::new())
+                }
+            },
+            (_, Some("/fp-setup")) => {
+                println!("FairPlay is not supported; session cannot continue");
+                ("501 Not Implemented", "application/octet-stream", Vec::new())
+            }
+            _ => ("501 Not Implemented", "application/octet-stream", Vec::new()),
         };
-        write!(
-            s,
-            "RTSP/1.0 {status}\r\nCSeq: {cseq}\r\nContent-Type: application/x-apple-binary-plist\r\nContent-Length: {}\r\n\r\n",
+        // 1回で送り、細切れの送信を避ける
+        let mut response = format!(
+            "RTSP/1.0 {status}\r\nCSeq: {cseq}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\n\r\n",
             body.len()
-        )?;
-        s.write_all(&body)?;
+        )
+        .into_bytes();
+        response.extend_from_slice(&body);
+        r.get_mut().write_all(&response)?;
+        // この応答までは平文。以後は暗号化する
+        if let Some(key) = session_key {
+            r.get_mut().enable(&key)?;
+            println!("encrypted control channel enabled");
+        }
     }
 }

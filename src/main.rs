@@ -1,8 +1,10 @@
 #![forbid(unsafe_code)]
 mod bplist;
 mod bridge;
+mod hap;
 mod hls;
 mod mirror;
+mod pairing;
 mod rtsp;
 mod sender;
 mod video;
